@@ -171,7 +171,7 @@ impl Run<'_> {
         })
     }
 
-    pub fn shell_shows(&self, shell: &[&str], script: &str, expected: &str) {
+    pub fn shell_shows(&self, shell: &[&str], script: &str, expected: &[&str]) {
         let Some(starship) = starship() else {
             eprintln!("skipped, starship {STARSHIP_VERSION} is not installed");
             return;
@@ -198,7 +198,12 @@ impl Run<'_> {
             eprintln!("skipped, {} is not installed", shell[0]);
             return;
         };
-        assert!(actual.contains(expected), "{actual:?}\n{errors}");
+        for expected in expected {
+            assert!(
+                actual.contains(expected),
+                "tinyship lacks {expected:?} in {actual:?}\n{errors}"
+            );
+        }
         assert_eq!(actual, reference, "tinyship on the left\n{errors}");
         assert_eq!(errors, "");
     }
@@ -216,7 +221,7 @@ impl Run<'_> {
             eprintln!("skipped, starship {STARSHIP_VERSION} is not installed");
             return;
         };
-        for shell in [Some("fish"), Some("zsh"), None] {
+        for shell in [Some("bash"), Some("fish"), Some("zsh"), None] {
             let execute = || {
                 (
                     self.execute(starship, shell),

@@ -35,6 +35,7 @@ pub mod yaml;
 use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use args::Command;
 use context::Context;
@@ -49,6 +50,10 @@ fn output(arguments: &[OsString]) -> Result<String, String> {
             init::script(&shell, &executable)
                 .ok_or_else(|| format!("cannot write an init script for '{shell}'"))
         }
+        Command::Time => SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|time| time.as_micros().to_string())
+            .map_err(|error| error.to_string()),
     }
 }
 

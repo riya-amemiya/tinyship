@@ -491,6 +491,64 @@ fn command_results() {
     }
 }
 
+fn bash_session(shell: &str, session: &str, expected: &[&str]) {
+    Sandbox::new()
+        .run()
+        .config("[cmd_duration]\nmin_time = 0\n[username]\ndisabled = true")
+        .shell_shows(
+            &[shell, "-c"],
+            &format!(
+                "start() {{ (( BASH_VERSINFO[0] < 5 )) || printf '%s' \"${{PS0@P}}\"; }}\nfinish() {{ eval \"$PROMPT_COMMAND\"; printf '%s\\n' \"$PS1\"; }}\n{session}"
+            ),
+            expected,
+        );
+}
+
+const BASH_ALONE: &str = r#"
+eval "$(PROGRAM init bash)"
+eval "$(PROGRAM init bash)"
+finish >/dev/null
+start; false; finish
+start; sleep 1; true; finish
+finish
+{ sleep 5 & sleep 5 & } >/dev/null 2>&1
+start; true; finish
+printf '%s\n' "$PS2"
+"#;
+
+const BASH_WITH_HOOKS: &str = r#"
+PROMPT_COMMAND='echo "status $?"'
+PS0='started '
+trap '[[ $BASH_COMMAND != "echo one two" ]] || echo trapped' DEBUG
+eval "$(PROGRAM init bash)"
+finish >/dev/null
+start; false; finish
+start; echo one two; echo "last $_"; finish
+"#;
+
+const SHOWN_ALONE: &[&str] = &["1s", "\u{2726}2"];
+const SHOWN_WITH_HOOKS: &[&str] = &["status 1", "trapped\none two\nlast two\nstatus 0"];
+
+#[test]
+fn bash_integration() {
+    bash_session("bash", BASH_ALONE, SHOWN_ALONE);
+}
+
+#[test]
+fn bash_integration_with_hooks() {
+    bash_session("bash", BASH_WITH_HOOKS, SHOWN_WITH_HOOKS);
+}
+
+#[test]
+fn system_bash_integration() {
+    bash_session("/bin/bash", BASH_ALONE, SHOWN_ALONE);
+}
+
+#[test]
+fn system_bash_integration_with_hooks() {
+    bash_session("/bin/bash", BASH_WITH_HOOKS, SHOWN_WITH_HOOKS);
+}
+
 #[test]
 fn fish_integration() {
     Sandbox::new()
@@ -498,7 +556,7 @@ fn fish_integration() {
         .shell_shows(
             &["fish", "--no-config", "-c"],
             "PROGRAM init fish | source; set CMD_DURATION 5000; false; fish_prompt; echo; true; fish_prompt",
-            "5s",
+            &["5s"],
         );
 }
 
@@ -510,7 +568,7 @@ fn zsh_integration() {
         .shell_shows(
             &["zsh", "-f", "-c"],
             "eval \"$(PROGRAM init zsh)\"; print -P -- \"$PROMPT\"; $preexec_functions[-1]; false; $precmd_functions[-1]; print -P -- \"$PROMPT\"; print -P -- \"$PROMPT2\"",
-            "0s",
+            &["0s"],
         );
 }
 
@@ -843,39 +901,55 @@ fn other_version_control_systems() {
         .shows("bookmark:topic");
 }
 
-#[test]
-fn installed_version_managers() {
+fn installed_document() -> Option<String> {
+    let path = PathBuf::from(env::var_os("HOME")?).join(".config/starship.toml");
+    Some(format!(
+        "command_timeout = 10000\n{}",
+        fs::read_to_string(path).ok()?
+    ))
+}
+
+fn installed_versions(file: &str, version_file: &str, versions: [&str; 4]) {
     let sandbox = Sandbox::new();
-    for (file, version_file, versions) in [
-        ("a.go", ".go-version", ["1.27.3", "1.27", "9.9.9", "system"]),
-        (
-            "a.js",
-            ".node-version",
-            ["24.10.0", "v24.10.0", "9.9.9", ""],
-        ),
-        (
-            "a.py",
-            ".python-version",
-            ["3.13.1", "3.13", "9.9.9", "system"],
-        ),
-    ] {
-        sandbox.write(&format!("{file}.d/sub/{file}"), "");
-        for version in versions {
-            sandbox.write(&format!("{file}.d/{version_file}"), version);
-            sandbox
-                .run()
-                .real()
-                .directory(format!("{file}.d/sub"))
-                .agrees();
-        }
+    let document = installed_document().unwrap_or_default();
+    sandbox.write(&format!("sub/{file}"), "");
+    for version in versions {
+        sandbox.write(version_file, version);
+        sandbox
+            .run()
+            .real()
+            .config(&document)
+            .directory("sub")
+            .agrees();
     }
 }
 
 #[test]
+fn installed_go_versions() {
+    installed_versions("a.go", ".go-version", ["1.27.3", "1.27", "9.9.9", "system"]);
+}
+
+#[test]
+fn installed_node_versions() {
+    installed_versions(
+        "a.js",
+        ".node-version",
+        ["24.10.0", "v24.10.0", "9.9.9", ""],
+    );
+}
+
+#[test]
+fn installed_python_versions() {
+    installed_versions(
+        "a.py",
+        ".python-version",
+        ["3.13.1", "3.13", "9.9.9", "system"],
+    );
+}
+
+#[test]
 fn installed_symbols() {
-    let Some(document) = env::var_os("HOME").and_then(|home| {
-        fs::read_to_string(PathBuf::from(home).join(".config/starship.toml")).ok()
-    }) else {
+    let Some(document) = installed_document() else {
         return;
     };
     let document = [
@@ -892,9 +966,7 @@ fn installed_symbols() {
             document.replace(&format!("[{name}]\n"), &format!("[{name}]\n{settings}\n"))
         },
     );
-    let document = format!(
-        "command_timeout = 10000\n{document}\n[os]\ndisabled = false\n[username]\ndisabled = true\n"
-    );
+    let document = format!("{document}\n[os]\ndisabled = false\n[username]\ndisabled = true\n");
 
     let sandbox = Sandbox::new();
     for (file, program, output) in LANGUAGES.iter().filter(|(file, ..)| *file != "bun.lock") {
@@ -976,6 +1048,7 @@ fn installed_configuration_and_tools() {
     sandbox
         .run()
         .real()
+        .config(&installed_document().unwrap_or_default())
         .arguments(&["--cmd-duration=5000", "--status=1", "--jobs=1"])
         .agrees();
     sandbox

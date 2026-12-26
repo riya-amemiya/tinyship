@@ -4,7 +4,7 @@ use std::str::FromStr;
 
 use crate::context::{Properties, Target};
 
-pub const USAGE: &str = "usage: tinyship init <fish|zsh>\n       tinyship prompt [--continuation] [--status=N] [--pipestatus=\"N N\"] [--terminal-width=N] [--path=DIR] [--logical-path=DIR] [--cmd-duration=MS] [--keymap=NAME] [--jobs=N]";
+pub const USAGE: &str = "usage: tinyship init <bash|fish|zsh>\n       tinyship prompt [--continuation] [--status=N] [--pipestatus=\"N N\"] [--terminal-width=N] [--path=DIR] [--logical-path=DIR] [--cmd-duration=MS] [--keymap=NAME] [--jobs=N]\n       tinyship time";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -15,6 +15,7 @@ pub enum Command {
         properties: Properties,
         target: Target,
     },
+    Time,
 }
 
 const OPTIONS: [(&str, &str); 9] = [
@@ -91,6 +92,7 @@ pub fn parse(arguments: &[OsString]) -> Result<Command, String> {
             shell: shell.to_string_lossy().into_owned(),
         }),
         [command, arguments @ ..] if command == "prompt" => prompt(arguments),
+        [command] if command == "time" => Ok(Command::Time),
         _ => Err(USAGE.to_owned()),
     }
 }
@@ -114,6 +116,12 @@ mod tests {
                 shell: "fish".to_owned()
             })
         );
+    }
+
+    #[test]
+    fn time_takes_nothing() {
+        assert_eq!(parsed(&["time"]), Ok(Command::Time));
+        assert_eq!(parsed(&["time", "x"]), Err(USAGE.to_owned()));
     }
 
     #[test]

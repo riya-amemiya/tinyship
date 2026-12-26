@@ -4,6 +4,7 @@ use crate::context::Shell;
 
 const STYLING_PREFIX: &str = "\x1b[";
 const HYPERLINK_PREFIX: &str = "\x1b]8;";
+const ESCAPED_TERMINATOR_REST: &str = r"\\\";
 
 #[derive(Clone, Copy)]
 enum State {
@@ -74,31 +75,49 @@ fn hyperlink_length(text: &str) -> Option<usize> {
 }
 
 pub fn escape_for_shell(text: &str, shell: Shell) -> Cow<'_, str> {
-    if shell == Shell::Zsh && text.contains('%') {
-        Cow::Owned(text.replace('%', "%%"))
-    } else {
-        Cow::Borrowed(text)
+    match shell {
+        Shell::Bash if text.contains(['\\', '$', '`']) => Cow::Owned(
+            text.replace('\\', r"\\\\")
+                .replace('$', r"\\$")
+                .replace('`', r"\\`"),
+        ),
+        Shell::Zsh if text.contains('%') => Cow::Owned(text.replace('%', "%%")),
+        _ => Cow::Borrowed(text),
     }
 }
 
 pub fn wrap_control_sequences(text: String, shell: Shell) -> String {
-    if shell != Shell::Zsh {
-        return text;
-    }
+    let (begin, end) = match shell {
+        Shell::Bash => (r"\[", r"\]"),
+        Shell::Zsh => ("%{", "%}"),
+        Shell::Fish | Shell::Unknown => return text,
+    };
     let mut output = String::with_capacity(text.len() * 2);
     let mut rest = text.as_str();
     while !rest.is_empty() {
-        let (controls, printable_onwards) = rest.split_at(controls_length(rest));
+        let (controls, printable_onwards) = rest.split_at(wrapped_length(rest, shell));
         if !controls.is_empty() {
-            output.push_str("%{");
+            output.push_str(begin);
             output.push_str(controls);
-            output.push_str("%}");
+            output.push_str(end);
         }
         let (printable, next) = printable_onwards.split_at(printable_length(printable_onwards));
         output.push_str(printable);
         rest = next;
     }
     output
+}
+
+fn wrapped_length(text: &str, shell: Shell) -> usize {
+    let length = controls_length(text);
+    if shell == Shell::Bash
+        && text[..length].ends_with("\x1b\\")
+        && text[length..].starts_with(ESCAPED_TERMINATOR_REST)
+    {
+        length + ESCAPED_TERMINATOR_REST.len()
+    } else {
+        length
+    }
 }
 
 fn controls_length(text: &str) -> usize {
@@ -224,6 +243,19 @@ mod tests {
     }
 
     #[test]
+    fn bash_escapes_expansions() {
+        assert_eq!(escape_for_shell(r"\a$b`c%", Shell::Bash), r"\\\\a\\$b\\`c%");
+    }
+
+    #[test]
+    fn bash_borrows_other_text() {
+        assert!(matches!(
+            escape_for_shell("50%", Shell::Bash),
+            Cow::Borrowed("50%")
+        ));
+    }
+
+    #[test]
     fn zsh_wraps_each_run_of_controls() {
         assert_eq!(
             wrap_control_sequences("\x1b[1m\x1b[31ma\n\u{276f}\x1b[0m ".to_owned(), Shell::Zsh),
@@ -247,6 +279,41 @@ mod tests {
         assert_eq!(
             wrap_control_sequences("\x1bPq\x1b\\a\x1b(Bb\x1b[3\x18c".to_owned(), Shell::Zsh),
             "%{\x1bPq\x1b\\%}a%{\x1b(B%}b%{\x1b[3\x18%}c"
+        );
+    }
+
+    #[test]
+    fn bash_wraps_each_run_of_controls() {
+        assert_eq!(
+            wrap_control_sequences("\x1b[1m\x1b[31ma\n\u{276f}\x1b[0m ".to_owned(), Shell::Bash),
+            "\\[\x1b[1m\x1b[31m\\]a\n\u{276f}\\[\x1b[0m\\] "
+        );
+    }
+
+    #[test]
+    fn bash_wraps_an_escaped_terminator_whole() {
+        assert_eq!(
+            wrap_control_sequences(
+                "\x1b]8;;https://x\x1b\\\\\\\\\\\\\\\\a".to_owned(),
+                Shell::Bash
+            ),
+            "\\[\x1b]8;;https://x\x1b\\\\\\\\\\]\\\\\\\\a"
+        );
+    }
+
+    #[test]
+    fn bash_wraps_a_plain_terminator() {
+        assert_eq!(
+            wrap_control_sequences("\x1b]8;;https://x\x1b\\a".to_owned(), Shell::Bash),
+            "\\[\x1b]8;;https://x\x1b\\\\]a"
+        );
+    }
+
+    #[test]
+    fn zsh_leaves_backslashes_after_a_terminator() {
+        assert_eq!(
+            wrap_control_sequences("\x1b]8;;https://x\x1b\\\\\\\\a".to_owned(), Shell::Zsh),
+            "%{\x1b]8;;https://x\x1b\\%}\\\\\\a"
         );
     }
 

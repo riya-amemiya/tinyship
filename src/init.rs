@@ -1,5 +1,6 @@
 use std::path::Path;
 
+const BASH: &str = include_str!("init/tinyship.bash");
 const ZSH: &str = include_str!("init/tinyship.zsh");
 const FISH: &str = include_str!("init/tinyship.fish");
 
@@ -9,6 +10,7 @@ pub fn script(shell: &str, executable: &Path) -> Option<String> {
 
 fn template(shell: &str) -> Option<&'static str> {
     match shell {
+        "bash" => Some(BASH),
         "zsh" => Some(ZSH),
         "fish" => Some(FISH),
         _ => None,
@@ -28,7 +30,7 @@ mod tests {
 
     #[test]
     fn executable_is_quoted() {
-        for shell in ["fish", "zsh"] {
+        for shell in ["bash", "fish", "zsh"] {
             let script = script(shell, Path::new("/a b/it's")).unwrap_or_default();
             assert!(script.contains(r"'/a b/it'\''s'"), "{shell}");
             assert!(!script.contains("::TINYSHIP::"), "{shell}");
@@ -37,7 +39,7 @@ mod tests {
 
     #[test]
     fn unsupported_requests_have_no_script() {
-        assert_eq!(script("bash", Path::new("/a")), None);
+        assert_eq!(script("tcsh", Path::new("/a")), None);
         assert_eq!(script("fish", Path::new("/a\\b")), None);
     }
 }

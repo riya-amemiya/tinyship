@@ -15,6 +15,7 @@ use crate::style::Palette;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shell {
+    Bash,
     Fish,
     Zsh,
     Unknown,
@@ -129,6 +130,7 @@ impl Context {
             properties,
             target,
             shell: match std::env::var("STARSHIP_SHELL").as_deref() {
+                Ok("bash") => Shell::Bash,
                 Ok("fish") => Shell::Fish,
                 Ok("zsh") => Shell::Zsh,
                 _ => Shell::Unknown,
