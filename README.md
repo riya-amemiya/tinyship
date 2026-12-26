@@ -43,6 +43,7 @@ tinyship also differs from starship in these ways:
 - The right prompt (`right_format`), the transient prompt, and profiles are not supported.
 - `init`, `prompt`, and `time` are the only commands.
 - The `battery` module works only on macOS.
+- `git_status` shows no changes in a repository that is stored as an ordinary directory inside another repository, because its configuration could run commands.
 - No warning is printed for an invalid setting or for a command that times out.
 
 ## Speed

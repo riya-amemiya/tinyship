@@ -19,6 +19,7 @@ pub struct Repo {
     pub remote_names: Vec<String>,
     pub state: Option<State>,
     pub reftable: bool,
+    pub fsmonitor: bool,
     pub trusted: bool,
 }
 
@@ -203,6 +204,7 @@ impl Repo {
             remote_names: config.subsections("remote"),
             state: read_state(&git_dir),
             reftable: config.string("extensions", None, "refstorage") == Some("reftable"),
+            fsmonitor: config.boolean("core", None, "fsmonitor") == Some(true),
             trusted: is_owned(&git_dir)
                 && is_owned(&common_dir)
                 && workdir.as_deref().is_none_or(is_owned),
@@ -242,30 +244,36 @@ impl Repo {
     }
 
     pub fn exec_with_reduced_trust(&self, ctx: &Context, arguments: &[&str]) -> Option<Output> {
-        let mut command = vec![
-            OsStr::new("--git-dir"),
-            self.git_dir.as_os_str(),
-            OsStr::new("-c"),
-            OsStr::new("core.fsmonitor="),
-        ];
+        let mut command = vec![OsStr::new("--git-dir"), self.git_dir.as_os_str()];
         if let Some(workdir) = &self.workdir {
             command.extend([OsStr::new("--work-tree"), workdir.as_os_str()]);
         }
         command.extend(arguments.iter().map(OsStr::new));
-        run(ctx, &command)?.into_output()
+        self.run(ctx, &command)?.into_output()
     }
-}
 
-pub fn run(ctx: &Context, arguments: &[&OsStr]) -> Option<RawOutput> {
-    ctx.exec_raw(
-        &ctx.which("git")?,
-        arguments,
-        &[
-            ("GIT_OPTIONAL_LOCKS", "0"),
-            ("GIT_NO_LAZY_FETCH", "1"),
-            ("GIT_ALLOW_PROTOCOL", ""),
-        ],
-    )
+    pub fn run(&self, ctx: &Context, arguments: &[&OsStr]) -> Option<RawOutput> {
+        let mut command = vec![
+            OsStr::new("-c"),
+            OsStr::new(if self.fsmonitor {
+                "core.fsmonitor=true"
+            } else {
+                "core.fsmonitor="
+            }),
+            OsStr::new("-c"),
+            OsStr::new("safe.bareRepository=explicit"),
+        ];
+        command.extend(arguments);
+        ctx.exec_raw(
+            &ctx.which("git")?,
+            &command,
+            &[
+                ("GIT_OPTIONAL_LOCKS", "0"),
+                ("GIT_NO_LAZY_FETCH", "1"),
+                ("GIT_ALLOW_PROTOCOL", ""),
+            ],
+        )
+    }
 }
 
 #[cfg(test)]
@@ -450,6 +458,21 @@ mod tests {
                 .as_deref(),
             Some("refs/heads/main\n")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_monitor_of_git_is_kept() -> io::Result<()> {
+        let dir = repo_with_commit()?;
+        let monitor = || {
+            discover(dir.path())?
+                .exec_with_reduced_trust(&context(dir.path()), &["config", "core.fsmonitor"])
+                .map(|output| output.stdout)
+        };
+        for (value, expected) in [("touch ran", "\n"), ("false", "\n"), ("yes", "true\n")] {
+            git(dir.path(), &["config", "core.fsmonitor", value]);
+            assert_eq!(monitor().as_deref(), Some(expected), "{value}");
+        }
         Ok(())
     }
 
