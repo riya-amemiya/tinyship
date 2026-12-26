@@ -1,11 +1,13 @@
 use std::cell::OnceCell;
 use std::ffi::OsStr;
+use std::time::{Duration, Instant};
 
 use crate::config::Reader;
 use crate::context::Context;
 use crate::files::read_file;
 use crate::format::{self, Value};
 use crate::git::Repo;
+use crate::git_changes::{self, Request, Status, Untracked};
 use crate::modules::Verdict;
 use crate::segment::Segment;
 
@@ -40,22 +42,6 @@ struct Settings<'a> {
     index_modified: &'a str,
     index_typechanged: &'a str,
     ignore_submodules: bool,
-}
-
-#[derive(Debug, Default, PartialEq, Eq)]
-struct Status {
-    ahead_behind: Option<(usize, usize)>,
-    conflicted: usize,
-    renamed: usize,
-    untracked: usize,
-    worktree_added: usize,
-    worktree_deleted: usize,
-    worktree_modified: usize,
-    worktree_typechanged: usize,
-    index_added: usize,
-    index_deleted: usize,
-    index_modified: usize,
-    index_typechanged: usize,
 }
 
 fn read<'a>(reader: &Reader<'a, '_>) -> Settings<'a> {
@@ -167,45 +153,73 @@ fn run(ctx: &Context, repo: &Repo, arguments: &[&str]) -> Option<String> {
     Some(repo.run(ctx, &command)?.into_output()?.stdout)
 }
 
-fn counts_untracked(ctx: &Context, repo: &Repo, format: &str) -> bool {
-    format::parse(format).is_some_and(|format| format.variables().contains(&"count"))
-        && run(ctx, repo, &["config", "--get", "status.showUntrackedFiles"])
-            .is_none_or(|value| !matches!(value.trim(), "no" | "false" | "off" | "0"))
+fn request(ctx: &Context, settings: &Settings) -> Request {
+    let counts_untracked = || {
+        format::parse(settings.untracked)
+            .is_some_and(|format| format.variables().contains(&"count"))
+    };
+    Request {
+        has_branch: [
+            settings.ahead,
+            settings.behind,
+            settings.up_to_date,
+            settings.diverged,
+        ]
+        .iter()
+        .any(|format| !format.is_empty()),
+        has_renames: !settings.renamed.is_empty(),
+        untracked: if settings.untracked.is_empty() {
+            Untracked::Hidden
+        } else if counts_untracked() {
+            Untracked::Counted
+        } else {
+            Untracked::Detected
+        },
+        deadline: Instant::now()
+            + Duration::from_millis(ctx.root.command_timeout.min(u32::MAX.into())),
+    }
 }
 
-fn load(ctx: &Context, repo: &Repo, settings: &Settings) -> Status {
-    let has_branch = [
-        settings.ahead,
-        settings.behind,
-        settings.up_to_date,
-        settings.diverged,
-    ]
-    .iter()
-    .any(|format| !format.is_empty());
+fn ask_git(ctx: &Context, repo: &Repo, settings: &Settings, request: &Request) -> Option<Status> {
+    let shows_untracked = || {
+        run(ctx, repo, &["config", "--get", "status.showUntrackedFiles"])
+            .is_none_or(|value| !matches!(value.trim(), "no" | "false" | "off" | "0"))
+    };
     let mut arguments = vec!["status", "--porcelain=2"];
-    if has_branch {
+    if request.has_branch {
         arguments.push("--branch");
     }
-    if settings.renamed.is_empty() {
+    if !request.has_renames {
         arguments.push("--no-renames");
     }
-    if settings.untracked.is_empty() {
-        arguments.push("--untracked-files=no");
-    } else if counts_untracked(ctx, repo, settings.untracked) {
-        arguments.push("--untracked-files=all");
+    match request.untracked {
+        Untracked::Hidden => arguments.push("--untracked-files=no"),
+        Untracked::Counted if shows_untracked() => arguments.push("--untracked-files=all"),
+        Untracked::Counted | Untracked::Detected => {}
     }
     if settings.ignore_submodules {
         arguments.push("--ignore-submodules=dirty");
-    } else if settings.untracked.is_empty() {
+    } else if request.untracked == Untracked::Hidden {
         arguments.push("--ignore-submodules=untracked");
     }
-    if let Some(output) = run(ctx, repo, &arguments) {
-        return Status::parse(&output);
-    }
-    Status {
-        ahead_behind: has_branch.then(|| ahead_behind(ctx, repo)).flatten(),
-        ..Status::default()
-    }
+    Some(Status::parse(&run(ctx, repo, &arguments)?))
+}
+
+fn load(ctx: &Context, repo: &Repo, settings: &Settings) -> Status {
+    let request = request(ctx, settings);
+    git_changes::read(ctx, repo, &request)
+        .or_else(|| {
+            (Instant::now() < request.deadline)
+                .then(|| ask_git(ctx, repo, settings, &request))
+                .flatten()
+        })
+        .unwrap_or_else(|| Status {
+            ahead_behind: request
+                .has_branch
+                .then(|| ahead_behind(ctx, repo))
+                .flatten(),
+            ..Status::default()
+        })
 }
 
 fn ahead_behind(ctx: &Context, repo: &Repo) -> Option<(usize, usize)> {
@@ -305,10 +319,14 @@ pub fn render(ctx: &Context) -> Option<Vec<Segment>> {
 mod tests {
     use std::fs;
     use std::io;
+    use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::Path;
 
-    use super::Status;
-    use crate::testing::{ModuleRenderer, TempDir, git};
+    use super::{Status, Untracked, ask_git, git_changes, read, request};
+    use crate::config::Config;
+    use crate::context::{Context, Env, Setup};
+    use crate::testing::{ModuleRenderer, TempDir, git, setup};
+    use crate::toml;
 
     const COUNTS: &str = "format = \"$all_status$ahead_behind\"\nstashed = \"s$count\"\nconflicted = \"c$count\"\ndeleted = \"d$count\"\nrenamed = \"r$count\"\nmodified = \"m$count\"\nstaged = \"a$count\"\nuntracked = \"u$count\"\nahead = \"A$count\"\nbehind = \"B$count\"\ndiverged = \"A${ahead_count}B${behind_count}\"\nup_to_date = \"=\"";
 
@@ -330,6 +348,278 @@ mod tests {
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .collect()
+    }
+
+    fn write(path: &Path, files: &[(&str, &str)]) -> io::Result<()> {
+        for (name, content) in files {
+            let path = path.join(name);
+            fs::create_dir_all(path.parent().unwrap_or(&path))?;
+            fs::write(path, content)?;
+        }
+        Ok(())
+    }
+
+    fn assert_read_like_git(path: &Path, home: &Path) {
+        for config in [
+            "",
+            COUNTS,
+            "renamed = \"\"\nuntracked = \"\"",
+            "ahead = \"\"\nbehind = \"\"\ndiverged = \"\"",
+        ] {
+            let ctx = Context::with(Setup {
+                current_dir: path.to_path_buf(),
+                config: Config::from_table(
+                    toml::parse(&format!("[git_status]\n{config}")).expect("valid TOML"),
+                ),
+                env: Env::Fixed(vec![
+                    ("GIT_CONFIG_NOSYSTEM".to_owned(), "1".to_owned()),
+                    ("HOME".to_owned(), home.display().to_string()),
+                    ("XDG_CONFIG_HOME".to_owned(), String::new()),
+                ]),
+                ..setup()
+            });
+            let repo = ctx.repo().expect("a repository");
+            let settings = ctx.config.module("git_status", read);
+            let request = request(&ctx, &settings);
+            let expected = ask_git(&ctx, repo, &settings, &request).map(|status| Status {
+                untracked: if request.untracked == Untracked::Detected {
+                    status.untracked.min(1)
+                } else {
+                    status.untracked
+                },
+                ..status
+            });
+            assert!(expected.is_some(), "{config}");
+            assert_eq!(
+                git_changes::read(&ctx, repo, &request),
+                expected,
+                "{config}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_change_is_read_like_git() -> io::Result<()> {
+        let (dir, home) = (repo()?, TempDir::new()?);
+        assert_read_like_git(dir.path(), home.path());
+        write(
+            dir.path(),
+            &[
+                ("folder/a", "first\n"),
+                ("folder/b", "second\n"),
+                ("mode", "x"),
+                ("kind", "x"),
+                ("staged/kind", "y"),
+                ("staged/mode", "y"),
+                ("staged/old", "a\nb\nc\nd\ne\nf\ng\n"),
+                ("staged/gone", "z"),
+                ("empty/old", ""),
+            ],
+        )?;
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "y"]);
+        assert_read_like_git(dir.path(), home.path());
+        write(dir.path(), &[("one", "staged\n"), ("staged/new", "n")])?;
+        fs::rename(
+            dir.path().join("staged/old"),
+            dir.path().join("staged/moved"),
+        )?;
+        fs::rename(dir.path().join("empty/old"), dir.path().join("empty/new"))?;
+        fs::remove_file(dir.path().join("staged/gone"))?;
+        fs::remove_file(dir.path().join("staged/kind"))?;
+        symlink("target", dir.path().join("staged/kind"))?;
+        fs::set_permissions(
+            dir.path().join("staged/mode"),
+            fs::Permissions::from_mode(0o755),
+        )?;
+        git(dir.path(), &["add", "."]);
+        assert_read_like_git(dir.path(), home.path());
+        write(
+            dir.path(),
+            &[
+                ("one", "worktree\n"),
+                ("two", "changed\n"),
+                ("staged/moved", "a\nb\nc\nd\ne\nf\nG\n"),
+                ("new/a", ""),
+                ("new/b", ""),
+                ("intent", "a\nb\nc\n"),
+            ],
+        )?;
+        git(dir.path(), &["add", "-N", "intent"]);
+        fs::remove_file(dir.path().join("folder/a"))?;
+        fs::remove_file(dir.path().join("kind"))?;
+        symlink("target", dir.path().join("kind"))?;
+        fs::set_permissions(dir.path().join("mode"), fs::Permissions::from_mode(0o755))?;
+        assert_read_like_git(dir.path(), home.path());
+        git(dir.path(), &["commit", "-m", "z"]);
+        git(dir.path(), &["gc"]);
+        assert_read_like_git(dir.path(), home.path());
+        Ok(())
+    }
+
+    #[test]
+    fn new_repository_is_read_like_git() -> io::Result<()> {
+        let (dir, home) = (TempDir::new()?, TempDir::new()?);
+        git(dir.path(), &["init"]);
+        assert_read_like_git(dir.path(), home.path());
+        write(dir.path(), &[("a", "a"), ("folder/b", "b")])?;
+        assert_read_like_git(dir.path(), home.path());
+        git(dir.path(), &["add", "."]);
+        fs::remove_file(dir.path().join("a"))?;
+        assert_read_like_git(dir.path(), home.path());
+        Ok(())
+    }
+
+    #[test]
+    fn conflicts_are_read_like_git() -> io::Result<()> {
+        let (dir, home) = (repo()?, TempDir::new()?);
+        git(dir.path(), &["checkout", "-b", "other"]);
+        write(dir.path(), &[("one", "other\n"), ("new", "other\n")])?;
+        fs::remove_file(dir.path().join("two"))?;
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "other"]);
+        git(dir.path(), &["checkout", "main"]);
+        write(
+            dir.path(),
+            &[("one", "main\n"), ("two", "main\n"), ("new", "main\n")],
+        )?;
+        fs::remove_file(dir.path().join("three"))?;
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "main"]);
+        git(dir.path(), &["read-tree", "-m", "main~1", "main", "other"]);
+        assert_read_like_git(dir.path(), home.path());
+        assert_eq!(render(dir.path(), COUNTS).as_deref(), Some("c4"));
+        Ok(())
+    }
+
+    #[test]
+    fn rename_setting_is_read_like_git() -> io::Result<()> {
+        let (dir, home) = (repo()?, TempDir::new()?);
+        git(dir.path(), &["mv", "one", "moved"]);
+        assert_eq!(render(dir.path(), COUNTS).as_deref(), Some("r1"));
+        for (key, value) in [
+            ("diff.renames", "false"),
+            ("status.renames", "true"),
+            ("status.renames", "0"),
+            ("diff.renames", "true"),
+        ] {
+            git(dir.path(), &["config", key, value]);
+            assert_read_like_git(dir.path(), home.path());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn user_files_are_read_like_git() -> io::Result<()> {
+        let (dir, home) = (repo()?, TempDir::new()?);
+        write(
+            home.path(),
+            &[
+                (
+                    ".gitconfig",
+                    "[core]\nautocrlf = input\n[status]\nshowUntrackedFiles = all",
+                ),
+                (".config/git/ignore", "*.global\n"),
+                (".config/git/attributes", "*.raw -text\n"),
+                ("ignored", "*.home\n"),
+                ("attributes", "*.txt -text\n"),
+            ],
+        )?;
+        write(
+            dir.path(),
+            &[
+                (".git/info/exclude", "*.local\n"),
+                (".gitignore", "*.root\n"),
+                ("a.global", ""),
+                ("a.home", ""),
+                ("a.local", ""),
+                ("a.root", ""),
+                ("ignored", "*.txt\n"),
+                ("new/a", ""),
+                ("new/b", ""),
+            ],
+        )?;
+        let converted = ["a.raw", "a.txt", "b.raw"].map(|name| (name, "a\r\nb\r\n"));
+        write(dir.path(), &converted)?;
+        git(
+            dir.path(),
+            &[
+                "-c",
+                "core.autocrlf=input",
+                "add",
+                "-f",
+                "a.raw",
+                "a.txt",
+                "b.raw",
+            ],
+        );
+        for value in [None, Some("~/ignored"), Some("ignored"), Some("missing")] {
+            if let Some(value) = value {
+                git(dir.path(), &["config", "core.excludesFile", value]);
+            }
+            write(dir.path(), &converted)?;
+            assert_read_like_git(dir.path(), home.path());
+        }
+        git(
+            dir.path(),
+            &["config", "core.attributesFile", "~/attributes"],
+        );
+        assert_read_like_git(dir.path(), home.path());
+        for value in ["no", "normal", "true", "FALSE", "off", "1", ""] {
+            git(dir.path(), &["config", "status.showUntrackedFiles", value]);
+            assert_read_like_git(dir.path(), home.path());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn worktree_and_upstream_are_read_like_git() -> io::Result<()> {
+        let (dir, home, other) = (repo()?, TempDir::new()?, TempDir::new()?);
+        let (clone, tree) = (other.path().join("clone"), other.path().join("tree"));
+        git(
+            other.path(),
+            &["clone", &dir.path().to_string_lossy(), "clone"],
+        );
+        assert_read_like_git(&clone, home.path());
+        git(&clone, &["commit", "--allow-empty", "-m", "a"]);
+        git(dir.path(), &["commit", "--allow-empty", "-m", "b"]);
+        git(dir.path(), &["commit", "--allow-empty", "-m", "c"]);
+        git(&clone, &["fetch"]);
+        assert_read_like_git(&clone, home.path());
+        assert_eq!(render(&clone, COUNTS).as_deref(), Some("A1B2"));
+        git(&clone, &["pack-refs", "--all"]);
+        assert_read_like_git(&clone, home.path());
+        git(
+            &clone,
+            &["worktree", "add", "--detach", &tree.to_string_lossy()],
+        );
+        write(&tree, &[("one", "tree\n"), ("folder/new", "")])?;
+        assert_read_like_git(&tree, home.path());
+        assert_read_like_git(&tree.join("folder"), home.path());
+        git(&clone, &["branch", "--unset-upstream"]);
+        assert_read_like_git(&clone, home.path());
+        Ok(())
+    }
+
+    #[test]
+    fn git_reads_what_is_not_supported() -> io::Result<()> {
+        let dir = repo()?;
+        git(dir.path(), &["config", "filter.x.clean", "tr a-z A-Z"]);
+        write(
+            dir.path(),
+            &[
+                (".gitattributes", "one filter=x\n"),
+                ("one", "ONE CONTENT\n"),
+            ],
+        )?;
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "y"]);
+        write(
+            dir.path(),
+            &[("one", "one content\n"), ("two", "changed\n")],
+        )?;
+        assert_eq!(render(dir.path(), COUNTS).as_deref(), Some("m1"));
+        Ok(())
     }
 
     #[test]

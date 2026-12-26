@@ -353,8 +353,9 @@ impl Context {
             .as_ref()
     }
 
-    pub fn battery(&self) -> Option<BatteryInfo> {
-        self.battery.unwrap_or_else(power::battery_info)
+    pub fn battery(&self, threshold: i64) -> Option<BatteryInfo> {
+        self.battery
+            .unwrap_or_else(|| power::battery_info(threshold))
     }
 
     pub fn memory(&self) -> Option<MemoryInfo> {

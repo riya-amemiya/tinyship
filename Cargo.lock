@@ -3,5 +3,39 @@
 version = 4
 
 [[package]]
+name = "haymdall"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce69814a36aa47886430ba5cd40fcec4d3ee2eeffbc693c853aa4ee446b228e6"
+
+[[package]]
+name = "matchador"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8182d979a72642039547a383ab27471b33e62c8b7226875e003b23fe90433d5e"
+dependencies = [
+ "haymdall",
+ "runicode",
+]
+
+[[package]]
+name = "ninjson"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "211c8554e6e6f560c63aca6cae6c63031f6f7cd9485d38684a2184a1067ad980"
+
+[[package]]
+name = "runicode"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6dfb57f495dbba6b11cd5800c49e5f4123d8e15eecce2984fbabd21f52836f6d"
+
+[[package]]
 name = "tinyship"
 version = "0.2.1"
+dependencies = [
+ "haymdall",
+ "matchador",
+ "ninjson",
+ "runicode",
+]

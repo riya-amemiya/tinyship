@@ -6,7 +6,7 @@ tinyship is a shell prompt for bash, fish, and zsh. It reads `starship.toml` and
 
 - Match starship 1.28.1 exactly for every supported module, odd cases included. The README lists the intended differences. Run starship or read its source at tag `v1.28.1` before you decide what tinyship should print.
 - Start `git` only through `Repo::run` and the methods that call it. They limit the commands that the configuration of someone else's repository can run.
-- Keep `Cargo.toml` free of dependencies, including development dependencies. Write what a module needs in `src/`.
+- Depend only on haymdall, matchador, ninjson, and runicode, each pinned to an exact version that Dependabot updates. Write everything else that a module needs in `src/`.
 - Do not keep anything between two prompts. There is no cache.
 - Do not write comments. The code has none.
 - Cover a change in `src/` with a unit test in the same file, and a change in the output with a comparison in `tests/parity.rs`.

@@ -1,12 +1,13 @@
 use std::collections::HashSet;
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder, File, Metadata, OpenOptions};
 use std::io::Read;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const MAX_FILE_SIZE: u64 = 100 * 1024 * 1024;
+pub const MAX_FILE_SIZE: u64 = 100 * 1024 * 1024;
+pub const MAX_PATH_LENGTH: usize = 1000;
 
 #[cfg(target_os = "macos")]
 const O_NONBLOCK: i32 = 0x4;
@@ -120,22 +121,31 @@ pub fn find_in_ancestors(start: &Path, files: &[&str], folders: &[&str]) -> Opti
         .map(Path::to_path_buf)
 }
 
-pub fn read_file(path: &Path) -> Option<String> {
+pub fn open_file(path: &Path) -> Option<(File, Metadata)> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(O_NONBLOCK)
         .open(path)
         .ok()?;
     let metadata = file.metadata().ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_FILE_SIZE {
+    metadata.is_file().then_some((file, metadata))
+}
+
+pub fn read_bytes(path: &Path) -> Option<Vec<u8>> {
+    let (file, metadata) = open_file(path)?;
+    if metadata.len() > MAX_FILE_SIZE {
         return None;
     }
-    let mut content = String::new();
+    let mut content = Vec::with_capacity(metadata.len() as usize + 1);
     let length = file
         .take(MAX_FILE_SIZE + 1)
-        .read_to_string(&mut content)
+        .read_to_end(&mut content)
         .ok()?;
     (length as u64 <= MAX_FILE_SIZE).then_some(content)
+}
+
+pub fn read_file(path: &Path) -> Option<String> {
+    String::from_utf8(read_bytes(path)?).ok()
 }
 
 impl TempDir {
@@ -172,7 +182,9 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
-    use super::{DirContents, TempDir, find_in_ancestors, read_file};
+    use super::{
+        DirContents, MAX_FILE_SIZE, TempDir, find_in_ancestors, open_file, read_bytes, read_file,
+    };
 
     fn scan(path: &Path, follow_symlinks: bool) -> io::Result<DirContents> {
         DirContents::scan(path, Duration::from_secs(30), follow_symlinks)
@@ -281,6 +293,29 @@ mod tests {
         assert_eq!(read_file(&dir.path().join("b")), None);
         assert_eq!(read_file(&dir.path().join("c")), None);
         assert_eq!(read_file(dir.path()), None);
+        Ok(())
+    }
+
+    #[test]
+    fn bytes_are_read_from_ordinary_files() -> io::Result<()> {
+        let dir = TempDir::new()?;
+        fs::write(dir.path().join("a"), [0xff, 0])?;
+        assert_eq!(read_bytes(&dir.path().join("a")), Some(vec![0xff, 0]));
+        assert_eq!(read_bytes(&dir.path().join("b")), None);
+        assert_eq!(read_bytes(dir.path()), None);
+        Ok(())
+    }
+
+    #[test]
+    fn large_files_are_opened_but_not_read() -> io::Result<()> {
+        let dir = TempDir::new()?;
+        let path = dir.path().join("a");
+        File::create(&path)?.set_len(MAX_FILE_SIZE + 1)?;
+        assert_eq!(
+            open_file(&path).map(|(_, metadata)| metadata.len()),
+            Some(MAX_FILE_SIZE + 1)
+        );
+        assert_eq!(read_bytes(&path), None);
         Ok(())
     }
 

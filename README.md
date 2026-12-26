@@ -1,6 +1,6 @@
 # tinyship
 
-Shell prompt for bash, fish, and zsh that reads the `starship.toml` you already have and prints the same prompt as [starship](https://starship.rs) 1.28.1 for the modules it supports. It has no dependencies, and it finds the versions that goenv, nodenv, and pyenv select without going through their shims.
+Shell prompt for bash, fish, and zsh that reads the `starship.toml` you already have and prints the same prompt as [starship](https://starship.rs) 1.28.1 for the modules it supports. It is faster because it finds the changes in a Git repository without `git status`, and the versions that goenv, nodenv, and pyenv select without their shims.
 
 ## Installation
 
@@ -52,12 +52,14 @@ Mean time to print one prompt with the same `starship.toml`, from 60 runs of eac
 
 | Directory                           | starship 1.28.1 | tinyship |
 | ----------------------------------- | --------------- | -------- |
-| Go module whose Go comes from goenv | 193.9 ms        | 11.4 ms  |
-| Rust workspace                      | 12.4 ms         | 11.3 ms  |
-| Small Rust crate                    | 11.1 ms         | 9.0 ms   |
-| Directory outside a repository      | 5.9 ms          | 2.6 ms   |
+| Go module whose Go comes from goenv | 169.1 ms        | 6.3 ms   |
+| Rust workspace                      | 11.4 ms         | 3.4 ms   |
+| Small Rust crate                    | 9.9 ms          | 2.2 ms   |
+| Directory outside a repository      | 5.1 ms          | 1.7 ms   |
 
-In the first row, `go version` takes about 187 ms through the goenv shim. When goenv, nodenv, or pyenv selects a complete version such as `1.27.0`, tinyship starts the program of that version directly. For any other setting, such as `1.27` or `system`, it starts the shim and is about as fast as starship.
+In the first row, `go version` takes about 162 ms through the goenv shim. When goenv, nodenv, or pyenv selects a complete version such as `1.27.0`, tinyship starts the program of that version directly. For any other setting, such as `1.27` or `system`, it starts the shim and is about as fast as starship.
+
+In the first three rows, tinyship reads the changes from the files of the repository. It runs `git status` instead when the repository uses something that it cannot read, such as submodules, filters like the one of Git LFS, or a sparse checkout.
 
 ## Development
 

@@ -1,6 +1,5 @@
 use crate::context::Context;
 use crate::exec::Output;
-use crate::json;
 use crate::modules::language::word;
 use crate::regex::Regex;
 use crate::yaml::{self, Field};
@@ -53,7 +52,7 @@ fn text(ctx: &Context, program: &str, arguments: &[&str]) -> Option<String> {
 
 fn haxe_version(ctx: &Context) -> Option<String> {
     let pinned = || {
-        let version = json::parse(&ctx.read_file_from_pwd(".haxerc")?)?;
+        let version = ninjson::parse(&ctx.read_file_from_pwd(".haxerc")?).ok()?;
         let version = version.get("version")?.as_str()?;
         (!version.contains(['/', '\\'])).then(|| version.to_owned())
     };

@@ -5,9 +5,10 @@ This document explains how tinyship turns a `starship.toml` into a prompt, where
 ## Decisions
 
 - tinyship prints what starship 1.28.1 prints, odd cases included. The version is fixed because the tests run both programs and compare their output.
-- The crate has no dependencies. The parsers, the regular expressions, and the version comparison are in `src/`, and each covers what the supported modules need instead of a whole format.
+- The crate has four dependencies, which have the same author as tinyship: haymdall searches for bytes and substrings, matchador matches the patterns of `.gitignore` and `.gitattributes`, ninjson parses JSON, and runicode composes file names. The other parsers, the regular expressions of the modules, and the version comparison are in `src/`, and each covers what the supported modules need instead of a whole format.
+- `regex.rs` stays beside matchador. A module uses each of its patterns once, and compiling a pattern takes longer than interpreting it once.
 - Nothing is kept between two prompts. Each run reads the configuration, the directory, and the repository again, so the next prompt shows the result of a branch switch or an upgrade.
-- The speed comes from starting fewer programs. tinyship reads a file when the answer is in one, starts the real program instead of the shim of a version manager, and runs the remaining commands at the same time.
+- The speed comes from starting fewer programs. tinyship reads a file when the answer is in one, finds the changes in a repository without `git status`, starts the real program instead of the shim of a version manager, and runs the remaining commands at the same time.
 
 ## From the command line to the prompt
 
@@ -21,31 +22,37 @@ This document explains how tinyship turns a `starship.toml` into a prompt, where
 
 ## Source files
 
-| Files in `src/`                                                                 | Purpose                                                              |
-| ------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| `main.rs`, `lib.rs`, `args.rs`                                                  | Command line                                                         |
-| `context.rs`, `config.rs`                                                       | Everything a prompt depends on                                       |
-| `prompt.rs`, `format.rs`, `segment.rs`, `style.rs`, `paint.rs`, `escape.rs`     | Format strings, styles, and escape codes                             |
-| `modules/`                                                                      | The modules of the prompt                                            |
-| `exec.rs`, `shims.rs`, `files.rs`, `sys.rs`                                     | Programs, version managers, files, and system calls                  |
-| `git.rs`, `git_config.rs`                                                       | Git repositories and their configuration                             |
-| `toml.rs`, `json.rs`, `yaml.rs`, `xml.rs`, `ini.rs`                             | Parsers                                                              |
-| `regex.rs`, `version.rs`, `semver.rs`, `timestamp.rs`, `unicode.rs`, `sha1.rs`  | Regular expressions, versions, dates, grapheme clusters, and hashes  |
-| `memory.rs`, `os_info.rs`, `power.rs`                                           | Memory, operating system, and battery                                |
-| `init.rs`, `init/`                                                              | The scripts that `tinyship init` prints                              |
-| `testing.rs`                                                                    | Helpers for the unit tests                                           |
+| Files in `src/`                                                                                     | Purpose                                                              |
+| --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `main.rs`, `lib.rs`, `args.rs`                                                                      | Command line                                                         |
+| `context.rs`, `config.rs`                                                                           | Everything a prompt depends on                                       |
+| `prompt.rs`, `format.rs`, `segment.rs`, `style.rs`, `paint.rs`, `escape.rs`                         | Format strings, styles, and escape codes                             |
+| `modules/`                                                                                          | The modules of the prompt                                            |
+| `exec.rs`, `shims.rs`, `files.rs`, `sys.rs`                                                         | Programs, version managers, files, and system calls                  |
+| `git.rs`, `git_config.rs`                                                                           | Git repositories and their configuration                             |
+| `git_changes.rs`, `git_staged.rs`, `git_renames.rs`, `git_tracked.rs`, `git_untracked.rs`           | The changes in a repository                                          |
+| `git_history.rs`                                                                                    | The distance to the upstream                                         |
+| `git_index.rs`, `git_objects.rs`, `inflate.rs`                                                      | The index and the objects of Git                                     |
+| `git_ignore.rs`, `git_attributes.rs`, `git_patterns.rs`                                             | `.gitignore` and `.gitattributes`                                    |
+| `toml.rs`, `json.rs`, `yaml.rs`, `xml.rs`, `ini.rs`                                                 | Parsers. `json.rs` is only for JSON with comments                    |
+| `regex.rs`, `version.rs`, `semver.rs`, `timestamp.rs`, `unicode.rs`, `sha1.rs`                      | Regular expressions, versions, dates, grapheme clusters, and hashes  |
+| `memory.rs`, `os_info.rs`, `power.rs`                                                               | Memory, operating system, and battery                                |
+| `init.rs`, `init/`                                                                                  | The scripts that `tinyship init` prints                              |
+| `testing.rs`                                                                                        | Helpers for the unit tests                                           |
 
-`sys.rs`, `memory.rs`, and `power.rs` contain their own declarations of the system functions that they call, because there is no `libc` crate.
+`sys.rs`, `memory.rs`, and `power.rs` contain their own declarations of the system functions that they call, because tinyship does not use the `libc` crate.
+
+Loading IOKit, the macOS framework that describes the battery, would add about 0.6 ms to every prompt. `power.rs` therefore first reads the charge that macOS publishes as the state of the notification `com.apple.system.powersources.percent`. It loads IOKit only if that charge is missing or can be at or below the highest `threshold` of the `battery` module. Apple does not document the layout of the state, so it is taken from the published [source of IOKit](https://github.com/apple-oss-distributions/IOKitUser).
 
 ## Modules
 
 `modules/mod.rs` lists the modules in the order of `$all`. A module is a name, a `detect` function, and a `render` function. `detect` returns one of these verdicts:
 
-| Verdict        | Meaning                              |
-| -------------- | ------------------------------------ |
-| `Hidden`       | The module prints nothing            |
-| `Ready`        | `render` usually starts no program   |
-| `NeedsCommand` | `render` usually starts a program    |
+| Verdict        | Meaning                                                                    |
+| -------------- | -------------------------------------------------------------------------- |
+| `Hidden`       | The module prints nothing                                                  |
+| `Ready`        | `render` usually starts no program                                         |
+| `NeedsCommand` | `render` usually starts a program or searches a repository for changes     |
 
 If two or more modules return `NeedsCommand`, each of them is rendered on its own thread and the others on the main thread. The verdict decides nothing else, so a wrong choice between `Ready` and `NeedsCommand` costs time but does not change the output.
 
@@ -84,7 +91,8 @@ tinyship runs in every directory that the user enters, so it cannot trust file n
 
 - `Segment::untrusted` shows control characters in caret notation, such as `^[` for the escape character. It keeps only colors, text styles, and links to `http` and `https` addresses, and `paint.rs` ends them after the value.
 - `escape_for_shell` escapes `\`, `$`, and the backtick for bash, and `%` for zsh. bash runs `$(...)` in `PS1`, so a branch name could otherwise run a command.
-- `read_file` reads only regular files of up to 100 MiB and does not wait for a named pipe.
+- `read_file` and `read_bytes` read only regular files of up to 100 MiB and do not wait for a named pipe.
+- The index, the objects, and the pattern files of a repository can be damaged or huge on purpose. The code that reads them checks every length and position, because a release build ends at the first panic. It also limits the sizes that it accepts and stops when `command_timeout` has passed.
 
 ## Programs
 
@@ -100,7 +108,7 @@ tinyship runs in every directory that the user enters, so it cannot trust file n
 
 `git.rs` finds the repository and reads the branch, the commit, the upstream, and the state, such as a merge in progress, from the files in the Git directory. The modules start `git` only for these purposes:
 
-- the changes in the work tree and the distance to the upstream (`git_status`)
+- the changes in the work tree and the distance to the upstream (`git_status`), if `git_changes.rs` cannot find them
 - the tag of a commit (`git_commit` with `tag_disabled = false`)
 - the branch of a repository in the reftable format, which `git.rs` cannot read
 
@@ -111,6 +119,26 @@ The configuration of a repository can name commands that Git runs, and someone e
 - Git takes no optional locks, downloads no missing objects, and uses no network protocol.
 
 `git status` finds the repository through `-C`, so Git applies `safe.bareRepository` and checks who owns the repository. The other commands pass `--git-dir`, which skips both checks. `git status` still runs the filters that the configuration of a `.git` directory defines, because Git needs them to compare files.
+
+### Changes without `git status`
+
+`git_changes::read` starts no program. It makes three comparisons at the same time:
+
+- `git_staged.rs` compares `HEAD` with the index. It skips every folder whose object ID is in the cache of the index, and `git_renames.rs` pairs renamed files by the score that Git uses. `git_history.rs` then counts the commits between `HEAD` and the upstream.
+- `git_tracked.rs` compares the index with the work tree. It compares the size and the times of each file with those in the index, and the content only if they leave the answer open.
+- `git_untracked.rs` lists the folders of the work tree and skips what is in the index or ignored.
+
+The result must be the same as that of `git status`. When tinyship cannot be sure that it is, `git_changes::read` returns `None`, and `git_status` runs `git status`. The main cases are:
+
+- submodules, filters such as the one of Git LFS, and sparse checkouts
+- repositories that use SHA-256, reftable, a split index, or replaced objects, and repositories of another user
+- a setting or an attribute whose value tinyship does not know, and an environment variable that changes which files Git reads
+- more than 2,000 commits to visit between `HEAD` and the upstream
+- more than 25,000 files in a repository that uses the monitor and the untracked cache of Git, because Git is faster there
+
+If `command_timeout` passes first, the prompt shows only the distance to the upstream, as it does when `git status` takes too long.
+
+A new shortcut or a newly supported setting needs a test that compares the result with the installed `git`, like those in `modules/git_status.rs`. If the answer can differ in one case, return `None` in that case.
 
 ## Shell scripts
 

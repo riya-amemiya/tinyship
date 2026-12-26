@@ -12,21 +12,11 @@ pub enum Value {
 
 struct Parser<'a> {
     rest: &'a str,
-    is_relaxed: bool,
-}
-
-pub fn parse(input: &str) -> Option<Value> {
-    Parser {
-        rest: input,
-        is_relaxed: false,
-    }
-    .document()
 }
 
 pub fn parse_jsonc(input: &str) -> Option<Value> {
     Parser {
         rest: input.strip_prefix('\u{feff}').unwrap_or(input),
-        is_relaxed: true,
     }
     .document()
 }
@@ -58,9 +48,9 @@ impl<'a> Parser<'a> {
     fn skip_blank(&mut self) -> Option<()> {
         loop {
             self.take_while(|character| matches!(character, ' ' | '\t' | '\n' | '\r'));
-            if self.is_relaxed && self.accept("//") {
+            if self.accept("//") {
                 self.take_while(|character| character != '\n');
-            } else if self.is_relaxed && self.accept("/*") {
+            } else if self.accept("/*") {
                 self.rest = self.rest.split_once("*/")?.1;
             } else {
                 return Some(());
@@ -99,17 +89,14 @@ impl<'a> Parser<'a> {
             .or_else(|| self.number().map(Value::Number))
     }
 
-    fn separator(&mut self, end: &str) -> Option<bool> {
+    fn ends(&mut self, end: &str) -> Option<bool> {
         self.skip_blank()?;
         if self.accept(end) {
             return Some(true);
         }
-        let has_comma = self.accept(",");
+        self.accept(",");
         self.skip_blank()?;
-        if self.is_relaxed && self.accept(end) {
-            return Some(true);
-        }
-        (has_comma || self.is_relaxed).then_some(false)
+        Some(self.accept(end))
     }
 
     fn array(&mut self, depth: usize) -> Option<Value> {
@@ -120,7 +107,7 @@ impl<'a> Parser<'a> {
         }
         loop {
             values.push(self.value(depth)?);
-            if self.separator("]")? {
+            if self.ends("]")? {
                 return Some(Value::Array(values));
             }
         }
@@ -137,7 +124,7 @@ impl<'a> Parser<'a> {
                 Some(self.take_while(|character| {
                     character.is_alphanumeric() || matches!(character, '_' | '-' | '$')
                 }))
-                .filter(|key| self.is_relaxed && !key.is_empty())
+                .filter(|key| !key.is_empty())
                 .map(str::to_owned)
             })?;
             self.skip_blank()?;
@@ -148,7 +135,7 @@ impl<'a> Parser<'a> {
                 Some(entry) => entry.1 = value,
                 None => entries.push((key, value)),
             }
-            if self.separator("}")? {
+            if self.ends("}")? {
                 return Some(Value::Object(entries));
             }
         }
@@ -157,7 +144,7 @@ impl<'a> Parser<'a> {
     fn string(&mut self) -> Option<String> {
         let quote = if self.accept("\"") {
             '"'
-        } else if self.is_relaxed && self.accept("'") {
+        } else if self.accept("'") {
             '\''
         } else {
             return None;
@@ -180,8 +167,7 @@ impl<'a> Parser<'a> {
             'n' => '\n',
             'r' => '\r',
             't' => '\t',
-            character @ ('"' | '\\' | '/') => character,
-            '\'' if self.is_relaxed => '\'',
+            character @ ('"' | '\\' | '/' | '\'') => character,
             'u' => {
                 let first = self.code_unit()?;
                 if !(0xd800..0xdc00).contains(&first) {
@@ -228,10 +214,13 @@ impl<'a> Parser<'a> {
 
 impl Value {
     pub fn get(&self, key: &str) -> Option<&Value> {
-        self.as_object()?
-            .iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, value)| value)
+        match self {
+            Self::Object(entries) => entries
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value),
+            _ => None,
+        }
     }
 
     pub fn as_str(&self) -> Option<&str> {
@@ -240,70 +229,62 @@ impl Value {
             _ => None,
         }
     }
-
-    pub fn as_bool(&self) -> Option<bool> {
-        match self {
-            Self::Bool(value) => Some(*value),
-            _ => None,
-        }
-    }
-
-    pub fn as_object(&self) -> Option<&[(String, Value)]> {
-        match self {
-            Self::Object(entries) => Some(entries),
-            _ => None,
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Value, parse, parse_jsonc};
+    use super::{Value, parse_jsonc};
 
     #[test]
     fn nested_values_are_parsed() {
-        let value = parse(r#" { "a" : [ 1, -2.5e+3, null ], "b": { "c": true }, "d": "x" } "#);
+        let value =
+            parse_jsonc(r#" { "a" : [ 1, -2.5e+3, null, 0E1 ], "b": { "c": true }, "d": "x" } "#);
         assert_eq!(
             value.as_ref().and_then(|value| value.get("a")),
             Some(&Value::Array(vec![
                 Value::Number("1".to_owned()),
                 Value::Number("-2.5e+3".to_owned()),
-                Value::Null
+                Value::Null,
+                Value::Number("0E1".to_owned())
             ]))
         );
         assert_eq!(
-            value
-                .as_ref()
-                .and_then(|value| value.get("b")?.get("c")?.as_bool()),
-            Some(true)
+            value.as_ref().and_then(|value| value.get("b")?.get("c")),
+            Some(&Value::Bool(true))
         );
         assert_eq!(
             value.as_ref().and_then(|value| value.get("d")?.as_str()),
             Some("x")
         );
+        assert_eq!(value.as_ref().and_then(|value| value.get("e")), None);
+    }
+
+    #[test]
+    fn empty_collections_are_parsed() {
+        assert_eq!(parse_jsonc("[ ]"), Some(Value::Array(Vec::new())));
+        assert_eq!(parse_jsonc("{ }"), Some(Value::Object(Vec::new())));
     }
 
     #[test]
     fn accessors_reject_other_types() {
         assert_eq!(Value::Null.as_str(), None);
-        assert_eq!(Value::Null.as_bool(), None);
         assert_eq!(Value::Null.get("a"), None);
     }
 
     #[test]
     fn last_duplicate_wins() {
         assert_eq!(
-            parse(r#"{"a":1,"a":false}"#).and_then(|value| value.get("a")?.as_bool()),
-            Some(false)
+            parse_jsonc(r#"{"a":1,"a":false}"#),
+            Some(Value::Object(vec![("a".to_owned(), Value::Bool(false))]))
         );
     }
 
     #[test]
     fn escapes_are_expanded() {
         assert_eq!(
-            parse(r#""\b\f\n\r\t\"\\\/\u00e9\ud83d\ude80""#),
+            parse_jsonc(r#""\b\f\n\r\t\"\\\/\'\u00e9\ud83d\ude80""#),
             Some(Value::String(
-                "\u{8}\u{c}\n\r\t\"\\/\u{e9}\u{1f680}".to_owned()
+                "\u{8}\u{c}\n\r\t\"\\/'\u{e9}\u{1f680}".to_owned()
             ))
         );
     }
@@ -313,37 +294,48 @@ mod tests {
         for document in [
             "",
             "{",
-            "[1,]",
-            "{\"a\":1,}",
-            "{a:1}",
-            "[1 2]",
+            "[1",
+            "[1,,2]",
+            "{:1}",
+            "{a 1}",
+            "{a:}",
+            "-",
             "01",
             "1.",
             "1e",
+            "\"x",
             "\"\n\"",
             "\"\\q\"",
+            "\"\\u00g0\"",
+            "\"\\udc00\"",
             "\"\\ud800x\"",
-            "'a'",
+            "\"\\ud800\\u0041\"",
             "1 2",
-            "// x\n1",
+            "{} /* x",
         ] {
-            assert_eq!(parse(document), None, "{document}");
+            assert_eq!(parse_jsonc(document), None, "{document}");
         }
     }
 
     #[test]
     fn deep_nesting_is_rejected() {
-        assert_eq!(parse(&"[".repeat(100_000)), None);
+        assert_eq!(parse_jsonc(&"[".repeat(100_000)), None);
     }
 
     #[test]
-    fn relaxed_documents_accept_comments_and_commas() {
+    fn comments_and_missing_commas_are_accepted() {
         assert_eq!(
-            parse_jsonc("// x\n{ /* y */ a: 'z', \"b\": [1 2,], }")
-                .and_then(|value| value.get("a")?.as_str().map(str::to_owned))
-                .as_deref(),
-            Some("z")
+            parse_jsonc("\u{feff}// x\n{ /* y */ a: 'z', \"b\": [1 2,], }"),
+            Some(Value::Object(vec![
+                ("a".to_owned(), Value::String("z".to_owned())),
+                (
+                    "b".to_owned(),
+                    Value::Array(vec![
+                        Value::Number("1".to_owned()),
+                        Value::Number("2".to_owned())
+                    ])
+                )
+            ]))
         );
-        assert_eq!(parse_jsonc("{} /* x"), None);
     }
 }

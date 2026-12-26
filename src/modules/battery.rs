@@ -62,7 +62,15 @@ pub fn detect(_ctx: &Context) -> Verdict {
 
 pub fn render(ctx: &Context) -> Option<Vec<Segment>> {
     let settings = ctx.config.module("battery", read);
-    let info = ctx.battery().filter(|info| info.energy_full != 0.0)?;
+    let info = ctx
+        .battery(
+            settings
+                .display
+                .iter()
+                .map(|display| display.threshold)
+                .max()?,
+        )
+        .filter(|info| info.energy_full != 0.0)?;
     let percentage = info.energy / info.energy_full * 100.0;
     let display = settings
         .display
@@ -146,6 +154,14 @@ mod tests {
                 Some(symbol)
             );
         }
+    }
+
+    #[test]
+    fn battery_without_a_display_is_hidden() {
+        assert_eq!(
+            render(0.0, State::Discharging, "[battery]\ndisplay = []"),
+            None
+        );
     }
 
     #[test]

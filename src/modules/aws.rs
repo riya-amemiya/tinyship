@@ -6,7 +6,6 @@ use crate::context::Context;
 use crate::files::read_file;
 use crate::format::{self, Value};
 use crate::ini::{self, Ini};
-use crate::json;
 use crate::modules::Verdict;
 use crate::modules::cmd_duration::duration;
 use crate::modules::gcloud::alias;
@@ -139,7 +138,8 @@ impl Files {
             .join(".aws/sso/cache")
             .join(format!("{}.json", hex_digest(session.as_bytes())));
         timestamp::parse(
-            json::parse(&read_file(&cache)?)?
+            ninjson::parse(&read_file(&cache)?)
+                .ok()?
                 .get("expiresAt")?
                 .as_str()?,
         )

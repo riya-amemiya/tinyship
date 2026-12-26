@@ -3,7 +3,6 @@ use std::cell::LazyCell;
 use crate::config::Reader;
 use crate::context::Context;
 use crate::format::Value;
-use crate::json;
 use crate::modules::Verdict;
 use crate::modules::language::{Language, Settings};
 use crate::regex::Regex;
@@ -38,7 +37,8 @@ fn read<'a>(reader: &Reader<'a, '_>) -> (Settings<'a>, &'a str) {
 }
 
 fn engines_version(ctx: &Context) -> Option<String> {
-    json::parse(&ctx.read_file_from_pwd("package.json")?)?
+    ninjson::parse(&ctx.read_file_from_pwd("package.json")?)
+        .ok()?
         .get("engines")?
         .get("node")?
         .as_str()

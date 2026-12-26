@@ -5,7 +5,6 @@ use crate::config::Reader;
 use crate::context::Context;
 use crate::files::read_file;
 use crate::format::{self, Value};
-use crate::json;
 use crate::modules::Verdict;
 use crate::segment::Segment;
 use crate::sha1;
@@ -59,8 +58,8 @@ fn home(ctx: &Context) -> Option<PathBuf> {
         .or_else(|| Some(ctx.home()?.join(".pulumi")))
 }
 
-fn credentials(ctx: &Context) -> Option<json::Value> {
-    json::parse(&read_file(&home(ctx)?.join("credentials.json"))?)
+fn credentials(ctx: &Context) -> Option<ninjson::Value> {
+    ninjson::parse(&read_file(&home(ctx)?.join("credentials.json"))?).ok()
 }
 
 fn username(ctx: &Context) -> Option<String> {
@@ -79,31 +78,29 @@ fn stack(ctx: &Context, project_file: &Path) -> Option<String> {
         Field::Text(text) => Some(text),
         _ => None,
     };
-    let workspace = json::parse(&read_file(&home(ctx)?.join("workspaces").join(format!(
+    let workspace = ninjson::parse(&read_file(&home(ctx)?.join("workspaces").join(format!(
         "{}-{}-workspace.json",
         text(&["name"])?,
         sha1::hex_digest(project_file.to_str()?.as_bytes())
-    )))?)?;
+    )))?)
+    .ok()?;
     let backend = ctx
         .env("PULUMI_BACKEND_URL")
         .or_else(|| text(&["backend", "url"]))
         .or_else(|| Some(credentials(ctx)?.get("current")?.as_str()?.to_owned()));
-    let stacks = workspace
-        .get("stacks")
-        .and_then(json::Value::as_object)
-        .unwrap_or_default();
-    let selected = |url: &str| stacks.iter().find(|(name, _)| name == url);
+    let stacks = workspace.get("stacks");
     backend
         .as_deref()
-        .and_then(selected)
-        .map(|(_, stack)| stack)
+        .and_then(|url| stacks?.get(url))
         .or_else(|| {
             workspace
                 .get("stack")
                 .filter(|stack| stack.as_str().is_some())
         })
         .or_else(|| match stacks {
-            [(_, stack)] if backend.is_none() => Some(stack),
+            Some(ninjson::Value::Object(stacks)) if backend.is_none() && stacks.len() == 1 => {
+                stacks.values().next()
+            }
             _ => None,
         })?
         .as_str()
@@ -213,6 +210,13 @@ mod tests {
             stack(renderer(&dir).env("PULUMI_BACKEND_URL", "file://c")).as_deref(),
             Some("<>")
         );
+        for stacks in [
+            "{\"stacks\": {\"file://a\": \"a\", \"file://b\": \"b\"}}",
+            "{\"stacks\": \"a\"}",
+        ] {
+            let dir = project("name: app\n", stacks)?;
+            assert_eq!(stack(renderer(&dir)).as_deref(), Some("<>"), "{stacks}");
+        }
         Ok(())
     }
 
