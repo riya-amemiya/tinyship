@@ -5,7 +5,7 @@ use crate::config::Reader;
 use crate::context::Context;
 use crate::files::read_file;
 use crate::format::{self, Value};
-use crate::git::{self, Repo};
+use crate::git::Repo;
 use crate::modules::Verdict;
 use crate::segment::Segment;
 
@@ -164,7 +164,7 @@ fn run(ctx: &Context, repo: &Repo, arguments: &[&str]) -> Option<String> {
         OsStr::new("status.renameLimit=100"),
     ];
     command.extend(arguments.iter().map(OsStr::new));
-    Some(git::run(ctx, &command)?.into_output()?.stdout)
+    Some(repo.run(ctx, &command)?.into_output()?.stdout)
 }
 
 fn counts_untracked(ctx: &Context, repo: &Repo, format: &str) -> bool {
@@ -406,6 +406,38 @@ mod tests {
         git(dir.path(), &["branch", "-u", "base"]);
         fs::write(dir.path().join(".git/index"), "broken")?;
         assert_eq!(render(dir.path(), COUNTS).as_deref(), Some("="));
+        Ok(())
+    }
+
+    #[test]
+    fn monitor_command_does_not_run() -> io::Result<()> {
+        let dir = repo()?;
+        fs::write(dir.path().join("new"), "")?;
+        git(dir.path(), &["config", "core.fsmonitor", "touch ran"]);
+        let output = render(dir.path(), COUNTS);
+        assert!(!dir.path().join("ran").exists());
+        assert_eq!(output.as_deref(), Some("u1"));
+        Ok(())
+    }
+
+    #[test]
+    fn repository_in_an_ordinary_folder_runs_no_command() -> io::Result<()> {
+        let dir = TempDir::new()?;
+        let tree = dir.path().join("tree");
+        git(dir.path(), &["init", "--bare"]);
+        fs::create_dir(&tree)?;
+        fs::write(tree.join(".gitattributes"), "a filter=x")?;
+        fs::write(tree.join("a"), "a")?;
+        git(dir.path(), &["config", "core.bare", "false"]);
+        git(dir.path(), &["config", "core.worktree", "tree"]);
+        git(&tree, &["add", "."]);
+        git(dir.path(), &["config", "core.fsmonitor", "touch monitored"]);
+        git(dir.path(), &["config", "filter.x.clean", "touch filtered"]);
+        fs::write(tree.join("a"), "b")?;
+        let output = render(dir.path(), "");
+        assert!(!tree.join("monitored").exists());
+        assert!(!tree.join("filtered").exists());
+        assert_eq!(output, None);
         Ok(())
     }
 
