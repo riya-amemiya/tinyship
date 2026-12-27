@@ -4,7 +4,6 @@ use crate::config::Reader;
 use crate::context::Context;
 use crate::files::read_file;
 use crate::format::{self, Value};
-use crate::json;
 use crate::modules::Verdict;
 use crate::modules::language::{Language, Settings};
 use crate::segment::Segment;
@@ -78,7 +77,8 @@ fn target_framework(files: &[(Kind, PathBuf)]) -> Option<String> {
 }
 
 fn pinned_version(path: &Path) -> Option<String> {
-    json::parse(&read_file(path)?)?
+    ninjson::parse(&read_file(path)?)
+        .ok()?
         .get("sdk")?
         .get("version")?
         .as_str()

@@ -93,17 +93,23 @@ fn nimble(ctx: &Context) -> Option<String> {
 
 fn json_version(ctx: &Context, file: &str) -> Option<String> {
     let content = ctx.read_file_from_pwd(file)?;
-    let document = if file.ends_with(".jsonc") {
-        json::parse_jsonc(&content)
+    if file.ends_with(".jsonc") {
+        json::parse_jsonc(&content)?
+            .get("version")?
+            .as_str()
+            .map(str::to_owned)
     } else {
-        json::parse(&content)
-    }?;
-    document.get("version")?.as_str().map(str::to_owned)
+        ninjson::parse(&content)
+            .ok()?
+            .get("version")?
+            .as_str()
+            .map(str::to_owned)
+    }
 }
 
 fn node(ctx: &Context, settings: &Settings) -> Option<String> {
-    let package = json::parse(&ctx.read_file_from_pwd("package.json")?)?;
-    let is_private = package.get("private").and_then(json::Value::as_bool) == Some(true);
+    let package = ninjson::parse(&ctx.read_file_from_pwd("package.json")?).ok()?;
+    let is_private = package.get("private") == Some(&ninjson::Value::Bool(true));
     if is_private && !settings.display_private {
         return None;
     }

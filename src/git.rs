@@ -2,10 +2,14 @@ use std::ffi::OsStr;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use haymdall::memmem::Finder;
+use haymdall::memrchr;
+
 use crate::context::Context;
 use crate::exec::{Output, RawOutput};
-use crate::files::read_file;
+use crate::files::{read_bytes, read_file};
 use crate::git_config::GitConfig;
+use crate::git_objects::parse_id;
 use crate::sys;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,8 +60,14 @@ pub fn shorten(name: &str) -> &str {
         .unwrap_or(name)
 }
 
-fn first_line(path: &Path) -> Option<String> {
+pub fn first_line(path: &Path) -> Option<String> {
     Some(read_file(path)?.lines().next()?.trim_end().to_owned())
+}
+
+fn packed_reference(content: &[u8], name: &str) -> Option<String> {
+    let end = Finder::new(format!(" {name}\n").as_bytes()).find(content)?;
+    let start = memrchr(b'\n', &content[..end]).map_or(0, |newline| newline + 1);
+    str::from_utf8(&content[start..end]).ok().map(str::to_owned)
 }
 
 fn normalize(path: &Path) -> PathBuf {
@@ -100,6 +110,16 @@ fn locate(candidate: &Path) -> Option<Location> {
         common_dir,
         workdir,
     })
+}
+
+pub fn find_git_dir(candidate: &Path) -> Option<PathBuf> {
+    let git_dir = locate(candidate)?.git_dir;
+    let head = first_line(&git_dir.join("HEAD"))?;
+    let is_valid = match head.strip_prefix("ref:") {
+        Some(name) => name.trim_start().starts_with("refs/"),
+        None => parse_id(head.as_bytes()).is_some(),
+    };
+    is_valid.then_some(git_dir)
 }
 
 fn discover_location(ctx: &Context) -> Option<Location> {
@@ -218,13 +238,7 @@ impl Repo {
     pub fn reference(&self, name: &str) -> Option<String> {
         first_line(&self.git_dir.join(name))
             .or_else(|| first_line(&self.common_dir.join(name)))
-            .or_else(|| {
-                read_file(&self.common_dir.join("packed-refs"))?
-                    .lines()
-                    .filter_map(|line| line.split_once(' '))
-                    .find(|(_, packed)| *packed == name)
-                    .map(|(id, _)| id.to_owned())
-            })
+            .or_else(|| packed_reference(&read_bytes(&self.common_dir.join("packed-refs"))?, name))
     }
 
     pub fn head_id(&self) -> Option<String> {
@@ -282,7 +296,7 @@ mod tests {
     use std::io;
     use std::path::Path;
 
-    use super::{Remote, Repo, State, shorten};
+    use super::{Remote, Repo, State, find_git_dir, packed_reference, shorten};
     use crate::context::{Context, Setup};
     use crate::testing::{TempDir, git, setup};
 
@@ -357,6 +371,29 @@ mod tests {
     }
 
     #[test]
+    fn folder_of_a_valid_repository_is_found() -> io::Result<()> {
+        let dir = repo_with_commit()?;
+        let git_dir = dir.path().join(".git");
+        let link = dir.path().join("link");
+        fs::write(&link, "gitdir: .git\n")?;
+        assert_eq!(find_git_dir(&git_dir), Some(git_dir.clone()));
+        assert_eq!(find_git_dir(&link), Some(git_dir.clone()));
+        assert_eq!(find_git_dir(dir.path()), None);
+        let id = git(dir.path(), &["rev-parse", "HEAD"]).stdout;
+        for (head, is_valid) in [
+            (id.as_str(), true),
+            ("ref: refs/heads/.invalid", true),
+            ("ref: heads/main", false),
+            ("damaged", false),
+            ("", false),
+        ] {
+            fs::write(git_dir.join("HEAD"), head)?;
+            assert_eq!(find_git_dir(&git_dir).is_some(), is_valid, "{head}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn detached_head_has_no_branch() -> io::Result<()> {
         let dir = repo_with_commit()?;
         git(dir.path(), &["checkout", "--detach"]);
@@ -384,6 +421,19 @@ mod tests {
         git(dir.path(), &["pack-refs", "--all"]);
         assert_eq!(head_id().as_ref(), Some(&id));
         Ok(())
+    }
+
+    #[test]
+    fn packed_references_are_found_by_their_whole_name() {
+        let content = b"# pack-refs with: peeled fully-peeled sorted \n1 refs/heads/a\n2 refs/heads/a/b\n3 refs/tags/a\n^4\n5 refs/tags/b\n";
+        let id = |name| packed_reference(content, name);
+        assert_eq!(id("refs/heads/a").as_deref(), Some("1"));
+        assert_eq!(id("refs/heads/a/b").as_deref(), Some("2"));
+        assert_eq!(id("refs/tags/b").as_deref(), Some("5"));
+        assert_eq!(id("refs/tags/a/b"), None);
+        assert_eq!(id("heads/a"), None);
+        assert_eq!(packed_reference(b"1 a\n", "a").as_deref(), Some("1"));
+        assert_eq!(packed_reference(b"\xff a\n", "a"), None);
     }
 
     #[test]

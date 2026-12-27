@@ -2,7 +2,7 @@ mod common;
 
 use std::env;
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 
 use common::Sandbox;
@@ -294,6 +294,49 @@ fn package_versions() {
 }
 
 #[test]
+fn unusual_json_documents() {
+    let sandbox = Sandbox::new();
+    let nested = |depth: usize| {
+        format!(
+            "{{\"version\": \"1.2\", \"x\": {}{}}}",
+            "[".repeat(depth),
+            "]".repeat(depth)
+        )
+    };
+    for content in [
+        "{\"version\": \"1.2\", \"version\": \"1.3\"}",
+        "{\"version\": \"1.2\", \"private\": \"true\"}",
+        "{\"version\": \"1.2\", \"x\": 1e999}",
+        "{\"version\": \"1.2\", \"x\": 123456789012345678901234567890}",
+        "{\"version\": \"1.2\", \"x\": -0.0e-0}",
+        "{\"version\": \"1.2\", \"x\": 01}",
+        "{\"version\": \"1.2\", \"x\": -}",
+        "{\"version\": \"1.2\", \"x\": \"\\ud83d\\ude80\\/\"}",
+        "{\"version\": \"1.2\", \"x\": \"\\ud83d\"}",
+        "{\"version\": \"1.2\", \"x\": \"\\ude80\"}",
+        "{\"version\": \"1.2\", \"x\": \"\n\"}",
+        "{\"version\": \"1.2\", \"x\": \"\u{7f}\u{e9}\"}",
+        "{\"version\": \"1.2\", \"x\": '1'}",
+        "{\"version\": \"1.2\", }",
+        "{\"version\": \"1.2\"} x",
+        "{\"version\": \"1.2\"} // x",
+        "\u{feff}{\"version\": \"1.2\"}",
+        "{\"version\": \"\\u0031.2\"}",
+        "{\"version\": 1.2}",
+        "{\"version\": null}",
+        "[\"version\", \"1.2\"]",
+        "null",
+    ]
+    .map(str::to_owned)
+    .into_iter()
+    .chain([1, 126, 127, 128].map(nested))
+    {
+        sandbox.write("package.json", &content);
+        sandbox.run().agrees();
+    }
+}
+
+#[test]
 fn inherited_cargo_version() {
     let sandbox = Sandbox::new();
     sandbox.write("a/b/Cargo.toml", "[package]\nversion.workspace = true");
@@ -393,6 +436,59 @@ fn repository_changes() {
         .run()
         .config("[git_commit]\nonly_detached = false\ncommit_hash_length = 12")
         .agrees();
+}
+
+#[test]
+fn repository_change_counts() {
+    let sandbox = Sandbox::new();
+    let run = || {
+        sandbox.run().config(
+            "[git_status]\nformat = \"$all_status \"\nconflicted = \"c$count\"\ndeleted = \"d$count\"\nrenamed = \"r$count\"\nmodified = \"m$count\"\nstaged = \"a$count\"\ntypechanged = \"t$count\"\nuntracked = \"u$count\"",
+        )
+    };
+    assert!(sandbox.git(&["init"]));
+    for file in ["deleted", "gone", "kind", "mode", "modified", "old/a"] {
+        sandbox.write(file, &format!("{file}\n{}", "line\n".repeat(20)));
+    }
+    sandbox.write("sub/.gitignore", "!b.log\nlocal\n");
+    sandbox.write(".gitattributes", "*.crlf text\n");
+    sandbox.write("a.crlf", "1\n2\n");
+    sandbox.commit(
+        ".gitignore",
+        "*.log\n/build/\nlogs/**/debug\n\\#x\n*.[oa]\n",
+    );
+    run().agrees();
+    for file in [
+        "#x",
+        "a.log",
+        "a.o",
+        "build/a",
+        "logs/a/b/debug",
+        "logs/debug",
+        "logs/other",
+        "sub/a.log",
+        "sub/b.log",
+        "sub/build/a",
+        "sub/local/a",
+        "sub/new/a",
+        "sub/new/b",
+    ] {
+        sandbox.write(file, "");
+    }
+    run().shows("u5");
+    fs::create_dir(sandbox.path("new")).expect("the folder is created");
+    assert!(sandbox.git(&["mv", "old/a", "new/a"]) && sandbox.git(&["rm", "gone"]));
+    sandbox.write("added", "added\n");
+    assert!(sandbox.git(&["add", "added"]));
+    run().shows("d1r1a1u5");
+    fs::remove_file(sandbox.path("deleted")).expect("the file is removed");
+    fs::remove_file(sandbox.path("kind")).expect("the file is removed");
+    symlink("modified", sandbox.path("kind")).expect("the link is created");
+    fs::set_permissions(sandbox.path("mode"), fs::Permissions::from_mode(0o755))
+        .expect("the file is executable");
+    sandbox.write("modified", "modified\n");
+    sandbox.write("a.crlf", "1\r\n2\r\n");
+    run().agrees();
 }
 
 #[test]
@@ -616,10 +712,15 @@ fn google_cloud() {
 #[test]
 fn battery() {
     let sandbox = Sandbox::new();
-    sandbox
-        .run()
-        .config("[[battery.display]]\nthreshold = 100\nstyle = \"bold yellow\"")
-        .agrees();
+    sandbox.run().agrees();
+    for threshold in [0, 50, 99, 100] {
+        sandbox
+            .run()
+            .config(&format!(
+                "[[battery.display]]\nthreshold = {threshold}\nstyle = \"bold yellow\""
+            ))
+            .agrees();
+    }
 }
 
 #[test]

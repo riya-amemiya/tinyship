@@ -4,7 +4,6 @@ use crate::config::Reader;
 use crate::context::Context;
 use crate::files::read_file;
 use crate::format::{self, Value};
-use crate::json;
 use crate::modules::Verdict;
 use crate::segment::Segment;
 
@@ -49,7 +48,8 @@ fn name(ctx: &Context) -> Option<String> {
                 .env_os("DOCKER_CONFIG")
                 .map_or_else(|| home.join(".docker"), PathBuf::from);
             Some(
-                json::parse(&read_file(&directory.join("config.json"))?)?
+                ninjson::parse(&read_file(&directory.join("config.json"))?)
+                    .ok()?
                     .get("currentContext")?
                     .as_str()?
                     .to_owned(),
