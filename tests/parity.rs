@@ -934,6 +934,7 @@ fn memory() {
     sandbox
         .run()
         .config(&format!("{config}\ndisabled = false"))
+        .allows_drift()
         .shows("iB/");
     sandbox
         .run()

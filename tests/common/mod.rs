@@ -29,6 +29,22 @@ fn starship() -> Option<&'static Path> {
         .as_deref()
 }
 
+fn are_close(left: &str, right: &str) -> bool {
+    let words = |text: &str| text.replace(|character: char| character.is_ascii_digit(), "");
+    let numbers = |text: &str| -> Vec<u64> {
+        text.split(|character: char| !character.is_ascii_digit())
+            .filter_map(|number| number.parse().ok())
+            .collect()
+    };
+    let (left_numbers, right_numbers) = (numbers(left), numbers(right));
+    words(left) == words(right)
+        && left_numbers.len() == right_numbers.len()
+        && left_numbers
+            .iter()
+            .zip(&right_numbers)
+            .all(|(left, right)| left.abs_diff(*right) <= 1)
+}
+
 pub struct Sandbox {
     root: PathBuf,
 }
@@ -120,6 +136,7 @@ impl Sandbox {
                 ),
                 ("TERM".into(), "xterm-256color".into()),
             ],
+            allows_drift: false,
         }
     }
 }
@@ -136,9 +153,15 @@ pub struct Run<'a> {
     logical: Option<PathBuf>,
     arguments: Vec<OsString>,
     envs: Vec<(OsString, OsString)>,
+    allows_drift: bool,
 }
 
 impl Run<'_> {
+    pub fn allows_drift(mut self) -> Self {
+        self.allows_drift = true;
+        self
+    }
+
     pub fn directory(mut self, directory: impl AsRef<Path>) -> Self {
         self.directory = self.sandbox.path("").join(directory);
         self
@@ -228,9 +251,17 @@ impl Run<'_> {
                     self.execute(Path::new(env!("CARGO_BIN_EXE_tinyship")), shell),
                 )
             };
+            let agrees = |reference: &Output, actual: &Output| {
+                reference.stdout == actual.stdout
+                    || (self.allows_drift
+                        && are_close(
+                            &String::from_utf8_lossy(&reference.stdout),
+                            &String::from_utf8_lossy(&actual.stdout),
+                        ))
+            };
             let (reference, actual) = (0..2)
                 .map(|_| execute())
-                .find(|(reference, actual)| reference.stdout == actual.stdout)
+                .find(|(reference, actual)| agrees(reference, actual))
                 .unwrap_or_else(execute);
             let text = String::from_utf8_lossy(&reference.stdout);
             for expected in expected {
@@ -241,10 +272,10 @@ impl Run<'_> {
                 );
             }
             assert!(actual.status.success() && reference.status.success());
-            assert_eq!(
+            assert!(
+                agrees(&reference, &actual),
+                "tinyship shows {:?}\nstarship shows {text:?}\nshell {shell:?}, {:?}",
                 String::from_utf8_lossy(&actual.stdout),
-                text,
-                "tinyship on the left, starship on the right, shell {shell:?}, {:?}",
                 self.directory
             );
         }
