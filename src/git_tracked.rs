@@ -530,8 +530,8 @@ mod tests {
                 modified
             })
         );
-        fs::remove_file(&path)?;
-        fs::write(&path, "Content of a\n")?;
+        fs::write(dir.path().join("new"), "Content of a\n")?;
+        fs::rename(dir.path().join("new"), &path)?;
         File::open(&path)?.set_modified(old)?;
         assert_eq!(
             found_with(dir.path(), |checks| checks.has_change_time = false),

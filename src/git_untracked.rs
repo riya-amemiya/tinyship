@@ -499,7 +499,8 @@ mod tests {
         );
         fs::set_permissions(&closed, Permissions::from_mode(0o755))?;
         assert_eq!(output.stdout.matches("\n? ").count(), 0);
-        assert_eq!(found, None);
+        let is_case_sensitive = !dir.path().join("deep/.git").exists();
+        assert_eq!(found, is_case_sensitive.then_some(0));
         fs::remove_dir_all(dir.path().join("deep"))?;
         fs::set_permissions(&closed, Permissions::from_mode(0o000))?;
         let found = found_with(dir.path(), 9, |_| {});
