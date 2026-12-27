@@ -1,6 +1,6 @@
 [package]
 name = "tinyship"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 description = "Small shell prompt for bash, fish, and zsh that reads starship.toml"
 license = "MIT AND ISC"
